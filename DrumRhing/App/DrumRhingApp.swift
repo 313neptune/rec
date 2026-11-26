@@ -26,12 +26,11 @@ struct RootView: View {
 
     var body: some View {
         TabView(selection: $model.tab) {
-            StudioView().tabItem { Label("Studio", systemImage: "circle.circle") }.tag(AppTab.studio)
-            CaptureView().tabItem { Label("Capture", systemImage: "mic") }.tag(AppTab.capture)
-            SoundLabView().tabItem { Label("Sound lab", systemImage: "slider.vertical.3") }.tag(AppTab.sound)
-            ProjectsView().tabItem { Label("Projects", systemImage: "folder") }.tag(AppTab.projects)
+            StudioView().withTopBar().tabItem { Label("Studio", systemImage: "circle.circle") }.tag(AppTab.studio)
+            CaptureView().withTopBar().tabItem { Label("Capture", systemImage: "mic") }.tag(AppTab.capture)
+            SoundLabView().withTopBar().tabItem { Label("Sound lab", systemImage: "slider.vertical.3") }.tag(AppTab.sound)
+            ProjectsView().withTopBar().tabItem { Label("Projects", systemImage: "folder") }.tag(AppTab.projects)
         }
-        .safeAreaInset(edge: .top, spacing: 0) { TopBar() }
         .background(Theme.bg.ignoresSafeArea())
         .fileImporter(isPresented: $model.importingAudio, allowedContentTypes: [.audio]) { result in
             if case .success(let url) = result { model.importAudio(url) }
@@ -66,7 +65,17 @@ struct TopBar: View {
         let s = model.session
         VStack(spacing: 4) {
             HStack(spacing: 10) {
-                Text("DRUM RHING").font(.system(size: 15, weight: .heavy, design: .rounded)).foregroundStyle(Theme.accent)
+                HStack(spacing: 8) {
+                    Image("Logo").resizable().interpolation(.high).frame(width: 30, height: 30)
+                        .clipShape(Circle())
+                        .accessibilityHidden(true)
+                    Text("Drum Rhing")
+                        .font(.custom("Georgia-Italic", size: 21))
+                        .kerning(-0.8)
+                        .foregroundStyle(Theme.text)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Drum Rhing")
                 if s.loop != nil {
                     Text("\(fmtBPM(s.bpm)) BPM").font(.caption.monospacedDigit()).foregroundStyle(Theme.dim)
                 }
@@ -96,5 +105,13 @@ struct TopBar: View {
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(.ultraThinMaterial)
         .overlay(alignment: .bottom) { Rectangle().fill(Theme.border).frame(height: 1) }
+    }
+}
+
+extension View {
+    /// Pins the shared top bar above this tab's own scroll view, so content starts below it
+    /// instead of sliding underneath.
+    func withTopBar() -> some View {
+        safeAreaInset(edge: .top, spacing: 0) { TopBar() }
     }
 }
