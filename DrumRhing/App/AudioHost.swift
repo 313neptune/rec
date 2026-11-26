@@ -81,7 +81,11 @@ final class AudioHost {
             if let n = sourceNode { avEngine.detach(n) }
             engine = PlaybackEngine(sampleRate: rate)
             attachSource()
-            if tapInstalled { tapInstalled = false; installTapIfNeeded() }
+            if tapInstalled {
+                avEngine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+                installTapIfNeeded()
+            }
             start()
             onEngineReplaced?()
             return
@@ -95,12 +99,18 @@ final class AudioHost {
         AVAudioSession.sharedInstance().requestRecordPermission { ok in DispatchQueue.main.async { done(ok) } }
     }
 
-    var inputSampleRate: Double { avEngine.inputNode.outputFormat(forBus: 0).sampleRate }
+    var inputSampleRate: Double {
+        let r = AVAudioSession.sharedInstance().sampleRate
+        return r > 0 ? r : 48000
+    }
 
     /// Registers a consumer of microphone buffers (called on the audio input thread).
-    func addInputConsumer(_ key: String, _ f: @escaping (AVAudioPCMBuffer) -> Void) {
+    @discardableResult
+    func addInputConsumer(_ key: String, _ f: @escaping (AVAudioPCMBuffer) -> Void) -> Bool {
         consumerLock.lock(); inputConsumers[key] = f; consumerLock.unlock()
-        installTapIfNeeded()
+        if installTapIfNeeded() { return true }
+        consumerLock.lock(); inputConsumers[key] = nil; consumerLock.unlock()
+        return false
     }
 
     func removeInputConsumer(_ key: String) {
@@ -111,21 +121,26 @@ final class AudioHost {
         }
     }
 
-    private func installTapIfNeeded() {
-        guard !tapInstalled else { return }
+    /// Attaches the microphone tap. Uses the bus's own format (format: nil) so it always matches the
+    /// live hardware, and never installs a second tap — both are fatal exceptions in AVAudioEngine.
+    @discardableResult
+    private func installTapIfNeeded() -> Bool {
+        guard !tapInstalled else { return true }
+        let session = AVAudioSession.sharedInstance()
+        guard session.isInputAvailable else { NSLog("DrumRhing: no audio input available"); return false }
         let input = avEngine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else { return }
-        let wasRunning = avEngine.isRunning
-        if wasRunning { avEngine.pause() }
-        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buf, _ in
+        let hw = input.inputFormat(forBus: 0)
+        guard hw.channelCount > 0, hw.sampleRate > 0 else { NSLog("DrumRhing: input has no channels"); return false }
+        avEngine.stop()
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buf, _ in
             guard let self else { return }
             self.consumerLock.lock(); let cs = Array(self.inputConsumers.values); self.consumerLock.unlock()
             for c in cs { c(buf) }
         }
         tapInstalled = true
-        avEngine.prepare()
-        do { try avEngine.start() } catch { NSLog("DrumRhing: engine restart for input failed \(error)") }
+        start()
+        return true
     }
 
     // MARK: Devices

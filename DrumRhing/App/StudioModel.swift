@@ -263,7 +263,11 @@ final class StudioModel: ObservableObject {
         }
         recorder.reset(sampleRate: host.inputSampleRate)
         let rec = recorder
-        host.addInputConsumer("record") { rec.append($0) }
+        guard host.addInputConsumer("record", { rec.append($0) }) else {
+            let msg = "No microphone is available right now. Check that no other app is using it, or choose Import audio."
+            if mode == .phrase { phraseError = msg } else { recordError = msg }
+            return
+        }
         recMode = mode
         recSeconds = 0
         say(mode == .phrase ? "Recording phrase…" : "Recording…")
