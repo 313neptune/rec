@@ -8,7 +8,9 @@ typealias PCMBuffer = DrumRhingCore.AudioBuffer
 /// recording takes/phrases and for voice commands.
 final class AudioHost {
     private(set) var engine: PlaybackEngine
-    private let avEngine = AVAudioEngine()
+    /// Created only after the session is play-and-record: an engine built earlier keeps a
+    /// zero-channel microphone input for its whole life.
+    private var avEngine: AVAudioEngine
     private var sourceNode: AVAudioSourceNode?
     private var tapInstalled = false
     private var inputConsumers: [String: (AVAudioPCMBuffer) -> Void] = [:]
@@ -17,8 +19,12 @@ final class AudioHost {
     /// Called on the main queue when the hardware sample rate changed and a fresh engine was created.
     var onEngineReplaced: (() -> Void)?
 
+    /// Why the last attempt to open the mic failed (shown to the user).
+    private(set) var lastInputProblem: String?
+
     init() {
         Self.configureSession()
+        avEngine = AVAudioEngine()
         let rate = AVAudioSession.sharedInstance().sampleRate
         engine = PlaybackEngine(sampleRate: rate > 0 ? rate : 48000)
         attachSource()
@@ -29,8 +35,9 @@ final class AudioHost {
                   AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
             self?.restart()
         }
-        nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: avEngine, queue: .main) { [weak self] _ in
-            self?.restart()
+        nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main) { [weak self] note in
+            guard let self, (note.object as AnyObject?) === self.avEngine else { return }
+            self.restart()
         }
         nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             Self.configureSession()
@@ -123,15 +130,46 @@ final class AudioHost {
 
     /// Attaches the microphone tap. Uses the bus's own format (format: nil) so it always matches the
     /// live hardware, and never installs a second tap — both are fatal exceptions in AVAudioEngine.
+    /// Throws away the AVAudioEngine and builds a fresh one on the current (play-and-record) session.
+    private func rebuildAVEngine() {
+        avEngine.stop()
+        if tapInstalled { avEngine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+        if let n = sourceNode { avEngine.detach(n); sourceNode = nil }
+        Self.configureSession()
+        avEngine = AVAudioEngine()
+        let rate = AVAudioSession.sharedInstance().sampleRate
+        if rate > 0 && abs(rate - engine.sampleRate) > 1 {
+            engine = PlaybackEngine(sampleRate: rate)
+            DispatchQueue.main.async { self.onEngineReplaced?() }
+        }
+        attachSource()
+    }
+
+    /// Attaches the microphone tap. Uses the bus's own format (format: nil) so it always matches the
+    /// live hardware, and never installs a second tap — both are fatal exceptions in AVAudioEngine.
     @discardableResult
     private func installTapIfNeeded() -> Bool {
         guard !tapInstalled else { return true }
+        lastInputProblem = nil
         let session = AVAudioSession.sharedInstance()
-        guard session.isInputAvailable else { NSLog("DrumRhing: no audio input available"); return false }
-        let input = avEngine.inputNode
-        let hw = input.inputFormat(forBus: 0)
-        guard hw.channelCount > 0, hw.sampleRate > 0 else { NSLog("DrumRhing: input has no channels"); return false }
+        if session.category != .playAndRecord { Self.configureSession() }
+        guard session.isInputAvailable else {
+            lastInputProblem = "iOS reports no microphone input right now."
+            return false
+        }
+        var hw = avEngine.inputNode.inputFormat(forBus: 0)
+        if hw.channelCount == 0 || hw.sampleRate == 0 {
+            // The engine was wired before input existed (e.g. before permission was granted): rebuild it.
+            rebuildAVEngine()
+            hw = avEngine.inputNode.inputFormat(forBus: 0)
+        }
+        guard hw.channelCount > 0, hw.sampleRate > 0 else {
+            lastInputProblem = "The microphone reported \(hw.channelCount) channels at \(Int(hw.sampleRate)) Hz (route: \(currentInputName))."
+            start()
+            return false
+        }
         avEngine.stop()
+        let input = avEngine.inputNode
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 4096, format: nil) { [weak self] buf, _ in
             guard let self else { return }
@@ -140,6 +178,13 @@ final class AudioHost {
         }
         tapInstalled = true
         start()
+        if !avEngine.isRunning {
+            input.removeTap(onBus: 0)
+            tapInstalled = false
+            lastInputProblem = "The audio engine wouldn't start with the microphone on."
+            start()
+            return false
+        }
         return true
     }
 
