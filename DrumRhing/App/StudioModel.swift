@@ -292,7 +292,7 @@ final class StudioModel: ObservableObject {
         }
     }
 
-    func processIncoming(_ buf: AudioBuffer, title: String) {
+    func processIncoming(_ buf: PCMBuffer, title: String) {
         say("Analyzing…")
         busy = "Analyzing…"
         Task { @MainActor [self] in
@@ -604,7 +604,7 @@ final class StudioModel: ObservableObject {
         let snap = session.snapshot()
         busy = "Rendering…"
         Task.detached(priority: .userInitiated) {
-            let buf: AudioBuffer?
+            let buf: PCMBuffer?
             let name: String
             switch kind {
             case .loop: buf = Renderer.loopWAV(snap); name = "drum-rhing-loop.wav"

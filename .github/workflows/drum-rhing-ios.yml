@@ -42,19 +42,17 @@ jobs:
             -derivedDataPath build \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tee build.log | grep -E "error:|warning: .*DrumRhing|BUILD" || true
-          test -d build/Build/Products/Release-iphoneos/DrumRhing.app
-
-      - name: Show compiler errors
-        if: failure()
-        working-directory: DrumRhing
-        run: grep -E "error:" -A3 build.log | head -200 || true
+            build > build.log 2>&1 || { grep -E "error:" -A3 build.log | head -200; exit 1; }
+          grep -E "BUILD SUCCEEDED" build.log
+          # The app is only installable if the executable is really inside the bundle.
+          test -x build/Build/Products/Release-iphoneos/DrumRhing.app/DrumRhing
 
       - name: Package .ipa
         working-directory: DrumRhing
         run: |
           rm -rf Payload && mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/DrumRhing.app Payload/
+          test -x Payload/DrumRhing.app/DrumRhing
           zip -qry ../DrumRhing.ipa Payload
           ls -lh ../DrumRhing.ipa
 

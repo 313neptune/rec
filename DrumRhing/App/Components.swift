@@ -10,7 +10,7 @@ struct WaveMarker {
 
 /// Min/max waveform with vertical hit markers (Drum Rhing's drawWave).
 struct WaveformView: View {
-    let buffer: AudioBuffer?
+    let buffer: PCMBuffer?
     var markers: [WaveMarker] = []
     var color: Color = Theme.wave
     var height: CGFloat = 90

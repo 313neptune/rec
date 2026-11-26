@@ -1,6 +1,9 @@
 import AVFoundation
 import DrumRhingCore
 
+/// Drum Rhing's planar audio buffer (CoreAudio also has a type named AudioBuffer).
+typealias PCMBuffer = DrumRhingCore.AudioBuffer
+
 /// Owns AVAudioEngine: a source node that pulls from `PlaybackEngine`, plus an input tap used for
 /// recording takes/phrases and for voice commands.
 final class AudioHost {
@@ -170,14 +173,14 @@ final class TakeRecorder {
         return Double(chunks.reduce(0) { $0 + ($1.first?.count ?? 0) }) / sampleRate
     }
 
-    func finish() -> AudioBuffer? {
+    func finish() -> PCMBuffer? {
         lock.lock(); let blocks = chunks; chunks = []; lock.unlock()
         guard let first = blocks.first, !first.isEmpty else { return nil }
         let nc = first.count
         var chans = [[Float]](repeating: [], count: nc)
         for b in blocks { for c in 0..<nc { chans[c].append(contentsOf: c < b.count ? b[c] : b[0]) } }
         guard (chans.first?.count ?? 0) > 0 else { return nil }
-        return AudioBuffer(sampleRate: sampleRate, channels: chans)
+        return PCMBuffer(sampleRate: sampleRate, channels: chans)
     }
 }
 
@@ -195,7 +198,7 @@ enum AudioImport {
     }
 
     /// Decodes any audio file iOS understands (WAV, AIFF, MP3, M4A…) to at most two channels.
-    static func load(_ url: URL, maxSeconds: Double = 20) throws -> AudioBuffer {
+    static func load(_ url: URL, maxSeconds: Double = 20) throws -> PCMBuffer {
         let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         if size > 40 * 1024 * 1024 { throw ImportError.tooBig }
         let file = try AVAudioFile(forReading: url)
@@ -209,7 +212,7 @@ enum AudioImport {
         guard let data = pcm.floatChannelData else { throw ImportError.unreadable }
         let n = Int(pcm.frameLength)
         let chans = (0..<Int(format.channelCount)).map { Array(UnsafeBufferPointer(start: data[$0], count: n)) }
-        let buf = AudioBuffer(sampleRate: format.sampleRate, channels: chans)
+        let buf = PCMBuffer(sampleRate: format.sampleRate, channels: chans)
         return buf.channelCount > 2 ? buf.toStereo() : buf
     }
 }
