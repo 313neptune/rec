@@ -1,0 +1,64 @@
+name: Drum Rhing iOS app
+
+on:
+  push:
+    paths:
+      - "DrumRhing/**"
+      - ".github/workflows/drum-rhing-ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: DrumRhing
+        run: xcodegen generate
+
+      - name: Build (unsigned — Sideloadly signs it)
+        working-directory: DrumRhing
+        run: |
+          xcodebuild \
+            -project DrumRhing.xcodeproj \
+            -scheme DrumRhing \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .ipa
+        working-directory: DrumRhing
+        run: |
+          rm -rf Payload && mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/DrumRhing.app Payload/
+          zip -qry ../DrumRhing.ipa Payload
+          ls -lh ../DrumRhing.ipa
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DrumRhing-ipa
+          path: DrumRhing.ipa
+
+      - name: Publish release (easy download from your phone or PC)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: drum-rhing-build-${{ github.run_number }}
+          name: Drum Rhing (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          body: |
+            Unsigned iOS app for Drum Rhing. Download **DrumRhing.ipa**, open it in Sideloadly, sign in with your Apple ID and install.
+            Built from `${{ github.ref_name }}` @ ${{ github.sha }}.
+          files: DrumRhing.ipa
