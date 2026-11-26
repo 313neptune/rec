@@ -90,7 +90,10 @@ public final class Humanizer {
     public private(set) var phases: [Int: Phases] = [:]
     private let random: RandomSource
 
-    public init(random: RandomSource = SystemRandomSource()) { self.random = random }
+    public init(random: RandomSource = SystemRandomSource(), phases: [Int: Phases] = [:]) {
+        self.random = random
+        self.phases = phases
+    }
 
     public func phases(for voice: Int) -> Phases {
         if let p = phases[voice] { return p }

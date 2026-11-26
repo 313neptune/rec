@@ -1,0 +1,215 @@
+import AVFoundation
+import DrumRhingCore
+
+/// Owns AVAudioEngine: a source node that pulls from `PlaybackEngine`, plus an input tap used for
+/// recording takes/phrases and for voice commands.
+final class AudioHost {
+    private(set) var engine: PlaybackEngine
+    private let avEngine = AVAudioEngine()
+    private var sourceNode: AVAudioSourceNode?
+    private var tapInstalled = false
+    private var inputConsumers: [String: (AVAudioPCMBuffer) -> Void] = [:]
+    private let consumerLock = NSLock()
+
+    /// Called on the main queue when the hardware sample rate changed and a fresh engine was created.
+    var onEngineReplaced: (() -> Void)?
+
+    init() {
+        Self.configureSession()
+        let rate = AVAudioSession.sharedInstance().sampleRate
+        engine = PlaybackEngine(sampleRate: rate > 0 ? rate : 48000)
+        attachSource()
+        start()
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .ended else { return }
+            self?.restart()
+        }
+        nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: avEngine, queue: .main) { [weak self] _ in
+            self?.restart()
+        }
+        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            Self.configureSession()
+            self?.restart()
+        }
+    }
+
+    static func configureSession() {
+        let s = AVAudioSession.sharedInstance()
+        do {
+            try s.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay])
+            try s.setPreferredIOBufferDuration(0.006)
+            try s.setActive(true)
+        } catch {
+            NSLog("DrumRhing: audio session error \(error)")
+        }
+    }
+
+    private func attachSource() {
+        let rate = engine.sampleRate
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2) else { return }
+        let eng = engine
+        let node = AVAudioSourceNode(format: format) { _, _, frameCount, abl -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(abl)
+            guard buffers.count >= 2,
+                  let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+                  let r = buffers[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            eng.render(frames: Int(frameCount), left: l, right: r)
+            return noErr
+        }
+        avEngine.attach(node)
+        avEngine.connect(node, to: avEngine.mainMixerNode, format: format)
+        sourceNode = node
+    }
+
+    func start() {
+        guard !avEngine.isRunning else { return }
+        avEngine.prepare()
+        do { try avEngine.start() } catch { NSLog("DrumRhing: engine start failed \(error)") }
+    }
+
+    /// Bring audio back after an interruption, route change or reset.
+    func restart() {
+        Self.configureSession()
+        let rate = AVAudioSession.sharedInstance().sampleRate
+        if rate > 0 && abs(rate - engine.sampleRate) > 1 {
+            avEngine.stop()
+            if let n = sourceNode { avEngine.detach(n) }
+            engine = PlaybackEngine(sampleRate: rate)
+            attachSource()
+            if tapInstalled { tapInstalled = false; installTapIfNeeded() }
+            start()
+            onEngineReplaced?()
+            return
+        }
+        if !avEngine.isRunning { start() }
+    }
+
+    // MARK: Input
+
+    static func requestMicrophone(_ done: @escaping (Bool) -> Void) {
+        AVAudioSession.sharedInstance().requestRecordPermission { ok in DispatchQueue.main.async { done(ok) } }
+    }
+
+    var inputSampleRate: Double { avEngine.inputNode.outputFormat(forBus: 0).sampleRate }
+
+    /// Registers a consumer of microphone buffers (called on the audio input thread).
+    func addInputConsumer(_ key: String, _ f: @escaping (AVAudioPCMBuffer) -> Void) {
+        consumerLock.lock(); inputConsumers[key] = f; consumerLock.unlock()
+        installTapIfNeeded()
+    }
+
+    func removeInputConsumer(_ key: String) {
+        consumerLock.lock(); inputConsumers[key] = nil; let empty = inputConsumers.isEmpty; consumerLock.unlock()
+        if empty && tapInstalled {
+            avEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+    }
+
+    private func installTapIfNeeded() {
+        guard !tapInstalled else { return }
+        let input = avEngine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else { return }
+        let wasRunning = avEngine.isRunning
+        if wasRunning { avEngine.pause() }
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buf, _ in
+            guard let self else { return }
+            self.consumerLock.lock(); let cs = Array(self.inputConsumers.values); self.consumerLock.unlock()
+            for c in cs { c(buf) }
+        }
+        tapInstalled = true
+        avEngine.prepare()
+        do { try avEngine.start() } catch { NSLog("DrumRhing: engine restart for input failed \(error)") }
+    }
+
+    // MARK: Devices
+
+    var availableInputs: [AVAudioSessionPortDescription] { AVAudioSession.sharedInstance().availableInputs ?? [] }
+
+    func setPreferredInput(uid: String?) {
+        let s = AVAudioSession.sharedInstance()
+        let port = availableInputs.first { $0.uid == uid }
+        try? s.setPreferredInput(port)
+    }
+
+    var currentInputName: String { AVAudioSession.sharedInstance().currentRoute.inputs.first?.portName ?? "None" }
+    var currentOutputName: String { AVAudioSession.sharedInstance().currentRoute.outputs.first?.portName ?? "Speaker" }
+}
+
+/// Accumulates mic audio for a take (thread-safe), with a peak meter.
+final class TakeRecorder {
+    private let lock = NSLock()
+    private var chunks: [[[Float]]] = []
+    private(set) var sampleRate: Double = 48000
+    private var peak: Float = 0
+
+    func reset(sampleRate: Double) { lock.lock(); chunks = []; self.sampleRate = sampleRate; peak = 0; lock.unlock() }
+
+    func append(_ buf: AVAudioPCMBuffer) {
+        guard let data = buf.floatChannelData else { return }
+        let n = Int(buf.frameLength), nc = min(2, Int(buf.format.channelCount))
+        var block: [[Float]] = []
+        var p: Float = 0
+        for c in 0..<nc {
+            let arr = Array(UnsafeBufferPointer(start: data[c], count: n))
+            var i = 0
+            while i < n { p = max(p, abs(arr[i])); i += 4 }
+            block.append(arr)
+        }
+        lock.lock(); chunks.append(block); peak = max(peak, p); sampleRate = buf.format.sampleRate; lock.unlock()
+    }
+
+    /// Peak since the last call (for the level meter).
+    func takePeak() -> Float { lock.lock(); defer { peak = 0; lock.unlock() }; return peak }
+
+    var seconds: Double {
+        lock.lock(); defer { lock.unlock() }
+        return Double(chunks.reduce(0) { $0 + ($1.first?.count ?? 0) }) / sampleRate
+    }
+
+    func finish() -> AudioBuffer? {
+        lock.lock(); let blocks = chunks; chunks = []; lock.unlock()
+        guard let first = blocks.first, !first.isEmpty else { return nil }
+        let nc = first.count
+        var chans = [[Float]](repeating: [], count: nc)
+        for b in blocks { for c in 0..<nc { chans[c].append(contentsOf: c < b.count ? b[c] : b[0]) } }
+        guard (chans.first?.count ?? 0) > 0 else { return nil }
+        return AudioBuffer(sampleRate: sampleRate, channels: chans)
+    }
+}
+
+enum AudioImport {
+    enum ImportError: LocalizedError {
+        case tooBig, tooLong, tooShort, unreadable
+        var errorDescription: String? {
+            switch self {
+            case .tooBig: return "Choose a clip under 40 MB."
+            case .tooLong: return "Choose a clip of 20 seconds or less."
+            case .tooShort: return "The clip is too short."
+            case .unreadable: return "That file couldn't be read as audio."
+            }
+        }
+    }
+
+    /// Decodes any audio file iOS understands (WAV, AIFF, MP3, M4A…) to at most two channels.
+    static func load(_ url: URL, maxSeconds: Double = 20) throws -> AudioBuffer {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size > 40 * 1024 * 1024 { throw ImportError.tooBig }
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        let frames = AVAudioFrameCount(file.length)
+        let dur = Double(file.length) / format.sampleRate
+        if dur > maxSeconds + 0.01 { throw ImportError.tooLong }
+        if dur < 0.1 { throw ImportError.tooShort }
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames) else { throw ImportError.unreadable }
+        try file.read(into: pcm)
+        guard let data = pcm.floatChannelData else { throw ImportError.unreadable }
+        let n = Int(pcm.frameLength)
+        let chans = (0..<Int(format.channelCount)).map { Array(UnsafeBufferPointer(start: data[$0], count: n)) }
+        let buf = AudioBuffer(sampleRate: format.sampleRate, channels: chans)
+        return buf.channelCount > 2 ? buf.toStereo() : buf
+    }
+}

@@ -38,6 +38,8 @@ public enum EngineCommand {
     case stopPattern
     case playPhrases(offset: Double)
     case stopPhrases
+    /// Start the phrase lane locked to whatever beat is already playing.
+    case joinPhrases
     /// Loop + pattern + phrases from the same downbeat.
     case playMix(offset: Double)
     case playBank(buffer: AudioBuffer, sync: Bool)
@@ -193,6 +195,10 @@ public final class PlaybackEngine {
         case .stopPattern: stopPattern()
         case .playPhrases(let off): startPhrases(at: start, offset: off)
         case .stopPhrases: stopPhrases()
+        case .joinPhrases:
+            guard phraseAnchor == nil, let a = patternAnchor ?? loopAnchor, !program.phrases.isEmpty else { break }
+            phraseAnchor = a
+            phraseCursor = Double(frame)
         case .playMix(let off):
             let s = Double(frame) + 0.06 * sampleRate
             startLoop(at: s, offset: off); startPattern(at: s, offset: off); startPhrases(at: s, offset: off)

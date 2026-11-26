@@ -16,6 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Show toolchain
+        run: xcodebuild -version && swift --version
+
+      - name: Test the audio core
+        run: swift test --package-path DrumRhing/Packages/DrumRhingCore
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -23,9 +29,10 @@ jobs:
         working-directory: DrumRhing
         run: xcodegen generate
 
-      - name: Build (unsigned — Sideloadly signs it)
+      - name: Build app (unsigned — Sideloadly signs it)
         working-directory: DrumRhing
         run: |
+          set -o pipefail
           xcodebuild \
             -project DrumRhing.xcodeproj \
             -scheme DrumRhing \
@@ -35,7 +42,13 @@ jobs:
             -derivedDataPath build \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build
+            build | tee build.log | grep -E "error:|warning: .*DrumRhing|BUILD" || true
+          test -d build/Build/Products/Release-iphoneos/DrumRhing.app
+
+      - name: Show compiler errors
+        if: failure()
+        working-directory: DrumRhing
+        run: grep -E "error:" -A3 build.log | head -200 || true
 
       - name: Package .ipa
         working-directory: DrumRhing
@@ -52,13 +65,12 @@ jobs:
           path: DrumRhing.ipa
 
       - name: Publish release (easy download from your phone or PC)
-        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: drum-rhing-build-${{ github.run_number }}
           name: Drum Rhing (build ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
           body: |
-            Unsigned iOS app for Drum Rhing. Download **DrumRhing.ipa**, open it in Sideloadly, sign in with your Apple ID and install.
+            Native iOS app for Drum Rhing (unsigned). Download **DrumRhing.ipa**, open it in Sideloadly, sign in with your Apple ID and install.
             Built from `${{ github.ref_name }}` @ ${{ github.sha }}.
           files: DrumRhing.ipa

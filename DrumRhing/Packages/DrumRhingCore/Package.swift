@@ -9,6 +9,6 @@ let package = Package(
     ],
     targets: [
         .target(name: "DrumRhingCore"),
-        .testTarget(name: "DrumRhingCoreTests", dependencies: ["DrumRhingCore"]),
+        .testTarget(name: "DrumRhingCoreTests", dependencies: ["DrumRhingCore"], exclude: ["Fixtures"]),
     ]
 )

@@ -69,6 +69,21 @@ public final class DrumSession {
         humanizer = Humanizer(random: random)
     }
 
+    /// An independent copy for background rendering (audio buffers are shared copy-on-write).
+    public func snapshot() -> DrumSession {
+        let c = DrumSession(random: SystemRandomSource(), humanizerPhases: humanizer.phases)
+        c.raw = raw; c.onsets = onsets; c.bpm = bpm; c.detectedBPM = detectedBPM; c.phase = phase
+        c.confidence = confidence; c.downbeatIdx = downbeatIdx; c.loop = loop; c.pat = pat; c.phrase = phrase
+        c.duckDepth = duckDepth; c.mfx = mfx; c.settings = settings; c.savedLoops = savedLoops
+        c.keyboard = keyboard; c.title = title; c.starter = starter
+        return c
+    }
+
+    init(random: RandomSource, humanizerPhases: [Int: Humanizer.Phases]) {
+        self.random = random
+        humanizer = Humanizer(random: random, phases: humanizerPhases)
+    }
+
     // MARK: Undo
 
     public func pushUndo() {
