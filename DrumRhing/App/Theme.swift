@@ -15,7 +15,7 @@ enum Theme {
     static let downbeat = Color(hex: 0xFFB300)
     static let marker = Color(hex: 0xFF2D78)
     static let phrase = Color(hex: 0xB86BFF)
-    static let voiceColors: [Color] = [0xFF895E, 0xE4BA72, 0x9BC7AB, 0x90B6CD, 0xB86BFF, 0xFF8C42, 0xFF5FA2, 0x5FD0FF].map { Color(hex: $0) }
+    static let voiceColors: [Color] = ([0xFF895E, 0xE4BA72, 0x9BC7AB, 0x90B6CD, 0xB86BFF, 0xFF8C42, 0xFF5FA2, 0x5FD0FF] as [UInt32]).map { Color(hex: $0) }
 
     static func voice(_ index: Int) -> Color { voiceColors[((index % voiceColors.count) + voiceColors.count) % voiceColors.count] }
 }
@@ -99,9 +99,9 @@ struct ParamSlider: View {
                 Spacer()
                 Text(format(value)).font(.caption.monospacedDigit()).foregroundStyle(Theme.text)
             }
-            Slider(value: $value, in: range, step: step) { editing in
+            Slider(value: $value, in: range, step: step, onEditingChanged: { editing in
                 if editing { onBegin?() } else { onEnd?() }
-            }
+            })
             .tint(Theme.accent)
         }
     }
