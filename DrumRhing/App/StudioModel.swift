@@ -74,6 +74,8 @@ final class StudioModel: ObservableObject {
     @Published var loopName = ""
     @Published var selectedInputUID: String?
     @Published var importingAudio = false
+    /// After a punch-in, subtract the beat that leaked from the speaker into the mic.
+    @Published var cleanBleed = true
     @Published var importingProject = false
 
     private(set) var session = DrumSession()
@@ -84,6 +86,7 @@ final class StudioModel: ObservableObject {
     private var timer: Timer?
     private var programQueued = false
     private var phraseStartPos = 0.0
+    private var phraseCapture: ReferenceCapture?
     private var loopPausedAt: Double?
     private var patternPausedAt: Double?
 
@@ -281,6 +284,8 @@ final class StudioModel: ObservableObject {
             }
             let st = engineStatus
             phraseStartPos = (st.patternAnchor != nil || st.loopAnchor != nil || st.phraseAnchor != nil) ? (st.position ?? 0) : (pausePoint ?? 0)
+            // Keep a silent copy of exactly what we play, to remove its bleed from the take afterwards.
+            phraseCapture = cleanBleed ? host.engine.startCapture(seconds: Self.maxPhrase + 3) : nil
         }
         recorder.reset(sampleRate: host.inputSampleRate)
         let rec = recorder
@@ -319,17 +324,38 @@ final class StudioModel: ObservableObject {
             return
         }
         if mode == .phrase {
-            let idx = session.addRecordedPhrase(buf, startPos: recorder.startPosition ?? phraseStartPos)
-            selectedClip = idx
-            phraseAddId = session.phrase.phraseOrder.last
-            pushProgram()
-            let st = engineStatus
-            if st.phraseAnchor == nil && (st.patternAnchor != nil || st.loopAnchor != nil) { host.engine.send(.joinPhrases) }
-            changed()
-            say("Phrase placed")
+            let startPos = recorder.startPosition ?? phraseStartPos
+            let reference = phraseCapture?.finish() ?? []
+            let refRate = host.engine.sampleRate
+            phraseCapture = nil
+            guard cleanBleed, reference.count > 4096 else { placePhrase(buf, startPos: startPos); return }
+            busy = "Cleaning phrase…"
+            say("Removing the beat's bleed from your phrase…")
+            Task.detached(priority: .userInitiated) {
+                let ref = abs(refRate - buf.sampleRate) > 1
+                    ? PCMBuffer(sampleRate: refRate, channels: [reference]).resampled(to: buf.sampleRate).channels[0]
+                    : reference
+                let result = BleedCanceller.clean(mic: buf, reference: ref)
+                await MainActor.run {
+                    self.busy = nil
+                    self.placePhrase(result.buffer, startPos: startPos)
+                    if result.reductionDB > 1 { self.say(String(format: "Phrase placed · beat bleed cut by %.0f dB", result.reductionDB)) }
+                }
+            }
         } else {
             processIncoming(buf, title: session.incomingTitle)
         }
+    }
+
+    private func placePhrase(_ buf: PCMBuffer, startPos: Double) {
+        let idx = session.addRecordedPhrase(buf, startPos: startPos)
+        selectedClip = idx
+        phraseAddId = session.phrase.phraseOrder.last
+        pushProgram()
+        let st = engineStatus
+        if st.phraseAnchor == nil && (st.patternAnchor != nil || st.loopAnchor != nil) { host.engine.send(.joinPhrases) }
+        changed()
+        say("Phrase placed")
     }
 
     func processIncoming(_ buf: PCMBuffer, title: String) {

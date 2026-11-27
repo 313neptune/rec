@@ -73,6 +73,38 @@ public struct EngineStatus: Equatable {
     public var position: Double? { phase.map { $0 * loopFrames / sampleRate } }
 }
 
+/// A copy of exactly what the engine sent to the speakers, kept while a phrase is punched in so the
+/// beat's bleed into the mic can be removed afterwards.
+public final class ReferenceCapture {
+    private let lock = NSLock()
+    private var data: [Float]
+    private var count = 0
+    private var active = true
+    public let sampleRate: Double
+
+    init(seconds: Double, sampleRate: Double) {
+        self.sampleRate = sampleRate
+        data = [Float](repeating: 0, count: Int(seconds * sampleRate))
+    }
+
+    func append(_ l: UnsafePointer<Float>, _ r: UnsafePointer<Float>, _ n: Int) {
+        lock.lock(); defer { lock.unlock() }
+        guard active else { return }
+        let m = min(n, data.count - count)
+        for i in 0..<m { data[count + i] = 0.5 * (l[i] + r[i]) }
+        count += m
+    }
+
+    var isActive: Bool { lock.lock(); defer { lock.unlock() }; return active }
+
+    /// Stops capturing and returns the mono output that was played.
+    public func finish() -> [Float] {
+        lock.lock(); defer { lock.unlock() }
+        active = false
+        return Array(data[0..<count])
+    }
+}
+
 /// Real-time sequencer + mixer. `render` runs on the audio thread; everything else on any thread.
 public final class PlaybackEngine {
     public let sampleRate: Double
@@ -84,6 +116,8 @@ public final class PlaybackEngine {
     private var pendingProgram: EngineProgram?
     private var pendingCommands: [EngineCommand] = []
     private var publishedStatus = EngineStatus()
+    private var pendingCapture: ReferenceCapture?
+    private var capture: ReferenceCapture?
 
     // Audio-thread state.
     private var program = EngineProgram()
@@ -115,6 +149,13 @@ public final class PlaybackEngine {
         lock.lock(); pendingCommands.append(c); lock.unlock()
     }
 
+    /// Starts recording the engine's own output (allocated here, off the audio thread).
+    public func startCapture(seconds: Double) -> ReferenceCapture {
+        let c = ReferenceCapture(seconds: seconds, sampleRate: sampleRate)
+        lock.lock(); pendingCapture = c; lock.unlock()
+        return c
+    }
+
     public var status: EngineStatus {
         lock.lock(); defer { lock.unlock() }
         return publishedStatus
@@ -125,6 +166,7 @@ public final class PlaybackEngine {
     public func render(frames n: Int, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>) {
         if lock.try() {
             if let p = pendingProgram { applyProgram(p); pendingProgram = nil }
+            if let c = pendingCapture { capture = c; pendingCapture = nil }
             let cmds = pendingCommands
             pendingCommands.removeAll(keepingCapacity: true)
             lock.unlock()
@@ -156,6 +198,9 @@ public final class PlaybackEngine {
         }
         core.levels = (Float(program.loopLevel), Float(program.patternLevel), Float(program.phraseLevel))
         core.render(f0: f0, n: n, l: left, r: right)
+        if let c = capture {
+            if c.isActive { c.append(left, right, n) } else { capture = nil }
+        }
         frame = end
         core.loops.removeAll { $0.stopFrame <= end }
 

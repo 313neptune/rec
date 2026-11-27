@@ -245,6 +245,15 @@ struct PhraseSection: View {
                     Text(model.recMode == .phrase ? "Recording phrase… \(timeString(model.recSeconds))" : "Record a phrase")
                         .font(.caption.monospacedDigit()).foregroundStyle(Theme.dim)
                 }
+                Toggle(isOn: $model.cleanBleed) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Remove beat bleed").font(.subheadline)
+                        Text("Playing through the speaker? The mic hears the beat. After you punch out, the exact beat the app played is subtracted from your phrase. Playback isn't touched.")
+                            .font(.caption2).foregroundStyle(Theme.dim)
+                    }
+                }
+                .tint(Theme.accent)
+                .disabled(model.recMode == .phrase)
                 if let e = model.phraseError { MessageText(text: e, error: true) }
                 if s.loop != nil {
                     PhraseLaneView().frame(height: max(90, 26 + CGFloat(max(1, s.phrase.hits.count)) * 48))
