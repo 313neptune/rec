@@ -115,6 +115,39 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(s.pat.voiceOrder.count, 2)
     }
 
+    /// Regression: undo after a groove/feel/grid change used to restore hits placed against the old warp
+    /// while the loop audio stayed in the new warp, so every hit sliced the wrong audio.
+    func testUndoRestoresLoopAndPatternTogether() throws {
+        let s = try makeSession()
+        let loop0 = try XCTUnwrap(s.loop), pat0 = s.pat
+        let firstOrganic = try XCTUnwrap(pat0.classified.first { !$0.synthetic })
+        let slice0 = try XCTUnwrap(s.hitSample(firstOrganic))
+
+        s.editStep(voice: 0, step: 3)
+        let loop1 = try XCTUnwrap(s.loop), pat1 = s.pat
+        s.setFeel(tightness: 0.2, groovePct: 66)
+        XCTAssertNotEqual(s.loop?.buffer, loop1.buffer)
+        s.setSubdivision(3)
+
+        XCTAssertTrue(s.undo())   // grid
+        XCTAssertTrue(s.undo())   // feel
+        XCTAssertEqual(s.loop?.buffer, loop1.buffer)
+        XCTAssertEqual(s.pat, pat1)
+        XCTAssertEqual(s.settings.groovePct, 50)
+        XCTAssertTrue(s.undo())   // step edit
+        XCTAssertEqual(s.loop?.buffer, loop0.buffer)
+        XCTAssertEqual(s.pat, pat0)
+        // Each hit slices the same audio it did before any edits.
+        let hit = try XCTUnwrap(s.pat.classified.first { $0.hid == firstOrganic.hid })
+        XCTAssertEqual(s.hitSample(hit), slice0)
+
+        // And redo walks forward consistently.
+        XCTAssertTrue(s.redo()); XCTAssertTrue(s.redo())
+        XCTAssertEqual(s.settings.groovePct, 66)
+        XCTAssertNotEqual(s.loop?.buffer, loop1.buffer)
+        XCTAssertEqual(s.engineProgram().loop, s.loop?.buffer)
+    }
+
     func testRansomNoteRebuildsHits() throws {
         let s = try makeSession()
         XCTAssertGreaterThanOrEqual(s.ransomDonorRegions(), 2)

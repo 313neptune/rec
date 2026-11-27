@@ -200,7 +200,7 @@ struct LoopSetupCard: View {
                 Text("Feel — the whole take is gently time-warped so YOUR hits land on the grid. Nothing is chopped or replaced; the room, buzz and ghost notes travel with it. 0% = exactly as played, 100% = machine.")
                     .font(.caption).foregroundStyle(Theme.dim)
                 ParamSlider(label: "Tightness", value: Binding(get: { s.settings.tightness }, set: { s.settings.tightness = $0; model.changed(program: false) }),
-                            range: 0...1, step: 0.01, format: pct, onEnd: { s.setFeel(); model.changed() })
+                            range: 0...1, step: 0.01, format: pct, onBegin: { s.pushUndo() }, onEnd: { s.setFeel(recordUndo: false); model.changed() })
                 labeledPicker("Groove", Binding(get: { s.settings.groovePct }, set: { s.setFeel(groovePct: $0); model.changed() }),
                               CaptureSettings.grooves.map { ($0.value, $0.label) })
                 HStack {

@@ -53,8 +53,18 @@ public final class DrumSession {
     public var analyzeWarning: String?
     public var loopNotice: String?
 
-    public private(set) var undoStack: [PatternState] = []
-    public private(set) var redoStack: [PatternState] = []
+    /// One undo step: the pattern AND the (warped) loop it was placed against, plus the settings that
+    /// shape the warp. Restoring only the pattern would leave hits pointing at the wrong audio.
+    public struct UndoState {
+        var pat: PatternState
+        var loop: LoopState?
+        var subdivision: Int
+        var tightness: Double
+        var groovePct: Int
+        var numVoices: Int
+    }
+    public private(set) var undoStack: [UndoState] = []
+    public private(set) var redoStack: [UndoState] = []
     static let undoLimit = 40
 
     public let humanizer: Humanizer
@@ -88,19 +98,34 @@ public final class DrumSession {
 
     public func pushUndo() {
         guard loop != nil else { return }
-        undoStack.append(pat)
+        undoStack.append(currentUndoState())
         if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
         redoStack = []
     }
 
+    private func currentUndoState() -> UndoState {
+        UndoState(pat: pat, loop: loop, subdivision: settings.subdivision, tightness: settings.tightness,
+                  groovePct: settings.groovePct, numVoices: settings.numVoices)
+    }
+
+    private func restore(_ u: UndoState) {
+        pat = u.pat
+        if let l = u.loop, l.loopDuration == loop?.loopDuration { loop = l }
+        settings.subdivision = u.subdivision
+        settings.tightness = u.tightness
+        settings.groovePct = u.groovePct
+        settings.numVoices = u.numVoices
+        clearHitCache()
+    }
+
     @discardableResult public func undo() -> Bool {
         guard let s = undoStack.popLast() else { return false }
-        redoStack.append(pat); pat = s; clearHitCache(); return true
+        redoStack.append(currentUndoState()); restore(s); return true
     }
 
     @discardableResult public func redo() -> Bool {
         guard let s = redoStack.popLast() else { return false }
-        undoStack.append(pat); pat = s; clearHitCache(); return true
+        undoStack.append(currentUndoState()); restore(s); return true
     }
 
     public func clearUndo() { undoStack = []; redoStack = [] }
@@ -293,14 +318,16 @@ public final class DrumSession {
         runClassify()
     }
 
-    public func setSubdivision(_ g: Int) {
+    public func setSubdivision(_ g: Int, recordUndo: Bool = true) {
+        if recordUndo { pushUndo() }
         settings.subdivision = g
         guard let lp = loop else { return }
         pat.grid = lp.bars * lp.beatsPerBar * g
         applyLoopFeel(remap: true)
     }
 
-    public func setFeel(tightness: Double? = nil, groovePct: Int? = nil) {
+    public func setFeel(tightness: Double? = nil, groovePct: Int? = nil, recordUndo: Bool = true) {
+        if recordUndo { pushUndo() }
         if let t = tightness { settings.tightness = t }
         if let g = groovePct { settings.groovePct = g }
         if loop != nil { applyLoopFeel(remap: true) }
@@ -657,8 +684,8 @@ public final class DrumSession {
         let buf = Starter.groove(bpm: b, samples: starterSamples, steps: Self.demoSteps, pans: Self.starterPan)
         for i in pat.classified.indices { pat.classified[i].time *= ratio }
         for i in phrase.hits.indices { phrase.hits[i].time *= ratio }
-        undoStack = undoStack.map { var s = $0; for i in s.classified.indices { s.classified[i].time *= ratio }; return s }
-        redoStack = redoStack.map { var s = $0; for i in s.classified.indices { s.classified[i].time *= ratio }; return s }
+        // Old undo steps hold the previous tempo's audio; scaling them can't make them match, so drop them.
+        clearUndo()
         onsets = onsets.map { var o = $0; o.time *= ratio; return o }
         bpm = b; detectedBPM = b; raw = buf; settings.targetBPM = b
         loop = LoopState(buffer: buf, onsets: onsets, loopDuration: 240 / b, bars: 1, beatsPerBar: 4, padded: false,
