@@ -137,6 +137,7 @@ final class AudioHost {
         if let n = sourceNode { avEngine.detach(n); sourceNode = nil }
         Self.configureSession()
         avEngine = AVAudioEngine()
+        echoCancel = false
         let rate = AVAudioSession.sharedInstance().sampleRate
         if rate > 0 && abs(rate - engine.sampleRate) > 1 {
             engine = PlaybackEngine(sampleRate: rate)
@@ -188,6 +189,46 @@ final class AudioHost {
         return true
     }
 
+    // MARK: Echo cancellation (punch-in over the speaker)
+
+    private var echoCancel = false
+
+    /// True when playback comes out of the phone itself, so the mic will hear the beat.
+    var outputIsBuiltIn: Bool {
+        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+            $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver
+        }
+    }
+
+    /// Seconds between rendering a sample and hearing it, plus hearing a sound and it reaching our tap.
+    var roundTripLatency: Double {
+        let s = AVAudioSession.sharedInstance()
+        return s.inputLatency + s.outputLatency + s.ioBufferDuration
+    }
+
+    /// Voice-processing I/O removes the app's own playback from the microphone signal, so a phrase
+    /// punched in over the speaker captures the performer, not the loop bleeding back in.
+    func setEchoCancellation(_ on: Bool) {
+        guard on != echoCancel else { return }
+        let hadTap = tapInstalled
+        avEngine.stop()
+        if tapInstalled { avEngine.inputNode.removeTap(onBus: 0); tapInstalled = false }
+        do {
+            try avEngine.inputNode.setVoiceProcessingEnabled(on)
+            echoCancel = on
+            if on {
+                avEngine.inputNode.isVoiceProcessingAGCEnabled = false
+                if #available(iOS 17.0, *) {
+                    avEngine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
+                        AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
+                }
+            }
+        } catch {
+            NSLog("DrumRhing: voice processing \(on ? "on" : "off") failed: \(error)")
+        }
+        if hadTap { installTapIfNeeded() } else { start() }
+    }
+
     // MARK: Devices
 
     var availableInputs: [AVAudioSessionPortDescription] { AVAudioSession.sharedInstance().availableInputs ?? [] }
@@ -209,7 +250,23 @@ final class TakeRecorder {
     private(set) var sampleRate: Double = 48000
     private var peak: Float = 0
 
-    func reset(sampleRate: Double) { lock.lock(); chunks = []; self.sampleRate = sampleRate; peak = 0; lock.unlock() }
+    private var started = false
+    private var startPos: Double?
+
+    func reset(sampleRate: Double) {
+        lock.lock(); chunks = []; self.sampleRate = sampleRate; peak = 0; started = false; startPos = nil; lock.unlock()
+    }
+
+    /// Runs `f` once, for the first buffer of the take, and remembers its result.
+    func markStart(_ f: () -> Double?) {
+        lock.lock(); defer { lock.unlock() }
+        guard !started else { return }
+        started = true
+        startPos = f()
+    }
+
+    /// Loop position (s) of the take's first sample, when the beat was playing.
+    var startPosition: Double? { lock.lock(); defer { lock.unlock() }; return startPos }
 
     func append(_ buf: AVAudioPCMBuffer) {
         guard let data = buf.floatChannelData else { return }

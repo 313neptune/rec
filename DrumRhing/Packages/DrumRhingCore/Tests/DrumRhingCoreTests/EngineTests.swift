@@ -182,6 +182,22 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(t.swingPairSteps, 1)
     }
 
+    /// A phrase longer than the loop is trimmed to one loop so it can't pile up on itself every cycle.
+    func testLongPhraseIsTrimmedToLoop() throws {
+        let s = try makeSession()
+        let dur = s.loop!.loopDuration
+        var long = AudioBuffer(sampleRate: 44100, channelCount: 1, frameCount: Int((dur * 3) * 44100))
+        for i in long.channels[0].indices { long.channels[0][i] = Float(sin(Double(i) * 0.03) * 0.4) }
+        _ = s.addRecordedPhrase(long, startPos: 0.1)
+        let id = s.phrase.phraseOrder[0]
+        XCTAssertLessThanOrEqual(s.phraseRegionLen(id), dur + 0.01)
+        // Short phrases are left alone.
+        var short = AudioBuffer(sampleRate: 44100, channelCount: 1, frameCount: 22050)
+        for i in short.channels[0].indices { short.channels[0][i] = 0.3 }
+        _ = s.addRecordedPhrase(short, startPos: 0)
+        XCTAssertEqual(s.phrase.params[s.phrase.phraseOrder[1]]?.dec, 1)
+    }
+
     func testRansomNoteRebuildsHits() throws {
         let s = try makeSession()
         XCTAssertGreaterThanOrEqual(s.ransomDonorRegions(), 2)

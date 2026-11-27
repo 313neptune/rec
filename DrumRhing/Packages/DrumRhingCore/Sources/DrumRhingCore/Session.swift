@@ -615,7 +615,12 @@ public final class DrumSession {
         let (trimmed, lead) = LoopBuilder.trimSilence(buf)
         let id = phrase.nextId; phrase.nextId += 1
         phrase.phrases[id] = Phrase(buffer: trimmed, name: "Phrase \(phrase.phraseOrder.count + 1)")
-        phrase.params[id] = PhraseParams()
+        var params = PhraseParams()
+        // A phrase longer than the loop would retrigger on top of itself every cycle; trim it to one loop.
+        if let lp = loop, trimmed.duration > lp.loopDuration, trimmed.duration > 0 {
+            params.dec = max(0.1, lp.loopDuration / trimmed.duration)
+        }
+        phrase.params[id] = params
         phrase.phraseOrder.append(id)
         guard loop != nil else { return nil }
         phrase.hits.append(PhraseHit(id: id, time: phrasePosition(startPos + lead)))

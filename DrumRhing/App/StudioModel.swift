@@ -74,6 +74,8 @@ final class StudioModel: ObservableObject {
     @Published var loopName = ""
     @Published var selectedInputUID: String?
     @Published var importingAudio = false
+    /// Use echo cancellation while punching in over the phone speaker.
+    @Published var cancelBleed = true
     @Published var importingProject = false
 
     private(set) var session = DrumSession()
@@ -212,7 +214,17 @@ final class StudioModel: ObservableObject {
         if isPlaying { pause() } else { playMix(from: pausePoint ?? 0); pausePoint = nil }
     }
 
-    func playPhrasesOnly() { host.engine.send(.playPhrases(offset: 0)); isPlaying = true }
+    /// Phrases are heard with the groove: join the running beat, or start the pattern with them.
+    func playPhrasesOnly() {
+        let st = engineStatus
+        if st.patternAnchor != nil || st.loopAnchor != nil {
+            host.engine.send(.joinPhrases)
+        } else {
+            if source == .loop { source = .pattern }
+            startDesk()
+        }
+        isPlaying = true
+    }
     func stopPhrasesOnly() { host.engine.send(.stopPhrases) }
 
     func padHit(_ id: Int) {
@@ -236,7 +248,14 @@ final class StudioModel: ObservableObject {
 
     func toggleRecord(_ mode: RecMode) {
         if let m = recMode { if m == mode { stopRecording() }; return }
-        if mode == .beat { guardTakeChange { self.startRecording(.beat) } } else { startRecording(.phrase) }
+        if mode == .beat { guardTakeChange { self.startRecording(.beat) } } else {
+            // Punch-in is a performance: get the groove going first so there's something to play over.
+            if hasLoop && !isPlaying {
+                if source == .loop { source = .pattern }
+                startDesk()
+            }
+            startRecording(.phrase)
+        }
     }
 
     private func startRecording(_ mode: RecMode) {
@@ -263,7 +282,24 @@ final class StudioModel: ObservableObject {
         }
         recorder.reset(sampleRate: host.inputSampleRate)
         let rec = recorder
-        guard host.addInputConsumer("record", { rec.append($0) }) else {
+        var consumer: (AVAudioPCMBuffer) -> Void = { rec.append($0) }
+        if mode == .phrase {
+            if cancelBleed && host.outputIsBuiltIn { host.setEchoCancellation(true) }
+            // Place the phrase where it was actually performed: the loop position heard when the first
+            // captured sample was sung/played, allowing for buffer length and round-trip latency.
+            let eng = host.engine
+            let latency = host.roundTripLatency
+            consumer = { buf in
+                rec.markStart {
+                    let st = eng.status
+                    guard st.patternAnchor != nil || st.loopAnchor != nil || st.phraseAnchor != nil, let pos = st.position else { return nil }
+                    return pos - Double(buf.frameLength) / buf.format.sampleRate - latency
+                }
+                rec.append(buf)
+            }
+        }
+        guard host.addInputConsumer("record", consumer) else {
+            if mode == .phrase { host.setEchoCancellation(false) }
             let msg = "Couldn't open the microphone. " + (host.lastInputProblem ?? "") + " Try again, or choose Import audio."
             if mode == .phrase { phraseError = msg } else { recordError = msg }
             return
@@ -276,6 +312,7 @@ final class StudioModel: ObservableObject {
     func stopRecording() {
         guard let mode = recMode else { return }
         host.removeInputConsumer("record")
+        if mode == .phrase { host.setEchoCancellation(false) }
         recMode = nil
         micLevel = 0
         guard let buf = recorder.finish() else {
@@ -283,7 +320,7 @@ final class StudioModel: ObservableObject {
             return
         }
         if mode == .phrase {
-            let idx = session.addRecordedPhrase(buf, startPos: phraseStartPos)
+            let idx = session.addRecordedPhrase(buf, startPos: recorder.startPosition ?? phraseStartPos)
             selectedClip = idx
             phraseAddId = session.phrase.phraseOrder.last
             pushProgram()
@@ -431,16 +468,10 @@ final class StudioModel: ObservableObject {
 
     // MARK: Phrase lane
 
+    /// Each placed clip has its own row in the lane, so a tap anywhere in a row means that clip.
     func phraseLaneTap(time: Double, row: Int) {
-        guard let lp = session.loop else { return }
-        var hitIndex: Int? = session.phrase.hits.indices.contains(row) ? row : nil
-        if let h = hitIndex {
-            let hit = session.phrase.hits[h]
-            let start = session.phrasePosition(hit.time)
-            let rel = (time - start).truncatingRemainder(dividingBy: lp.loopDuration)
-            let relPos = rel < 0 ? rel + lp.loopDuration : rel
-            if relPos > max(session.phraseRegionLen(hit.id), lp.loopDuration * 0.06) { hitIndex = nil }
-        }
+        guard session.loop != nil else { return }
+        let hitIndex: Int? = session.phrase.hits.indices.contains(row) ? row : nil
         switch phraseMode {
         case .erase:
             if let h = hitIndex { session.phrase.hits.remove(at: h); selectedClip = nil }

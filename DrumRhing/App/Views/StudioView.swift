@@ -297,53 +297,50 @@ struct PhraseSection: View {
 
 struct PhraseLaneView: View {
     @EnvironmentObject var model: StudioModel
-    @State private var drag: (index: Int, start: Double, moved: Bool)?
+    /// Clip being dragged: its index and where it started.
+    @State private var drag: (index: Int, start: Double)?
+
+    static let top: CGFloat = 23, rowH: CGFloat = 48
 
     var body: some View {
         GeometryReader { geo in
             let s = model.session
             ZStack {
                 Canvas { ctx, size in draw(ctx, size, s) }
-                PlayheadOverlay(color: Theme.phrase, follow: \.phraseAnchor)
+                // Follows whatever is playing (beat or phrases), so it always moves with the groove.
+                PlayheadOverlay(color: Theme.phrase)
             }
             .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { g in changed(g, width: geo.size.width) }
-                .onEnded { g in ended(g, width: geo.size.width) })
+            .onTapGesture { p in
+                model.phraseLaneTap(time: time(p.x, geo.size.width), row: row(p.y))
+            }
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { g in dragChanged(g, width: geo.size.width) }
+                    .onEnded { _ in drag = nil }
+            )
         }
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .accessibilityLabel("Phrase lane")
+        .accessibilityLabel("Phrase lane. Tap a clip to select it, drag it to move it.")
     }
+
+    private func row(_ y: CGFloat) -> Int { Int(((y - Self.top) / Self.rowH).rounded(.down)) }
 
     private func time(_ x: CGFloat, _ width: CGFloat) -> Double {
         (model.session.loop?.loopDuration ?? 1) * Double(max(0, min(1, x / max(1, width))))
     }
 
-    private func changed(_ g: DragGesture.Value, width: CGFloat) {
-        guard let lp = model.session.loop else { return }
+    private func dragChanged(_ g: DragGesture.Value, width: CGFloat) {
+        guard let lp = model.session.loop, model.phraseMode == .select else { return }
         if drag == nil {
-            let row = Int((g.startLocation.y - 23) / 48)
-            if model.phraseMode == .select, model.session.phrase.hits.indices.contains(row) {
-                model.phraseLaneTap(time: time(g.startLocation.x, width), row: row)
-                if model.selectedClip == row {
-                    drag = (row, model.session.phrasePosition(model.session.phrase.hits[row].time), false)
-                }
-            }
-            if drag == nil { drag = (-1, 0, false) }
-            return
+            let r = row(g.startLocation.y)
+            guard model.session.phrase.hits.indices.contains(r) else { return }
+            model.selectedClip = r
+            drag = (r, model.session.phrasePosition(model.session.phrase.hits[r].time))
         }
-        guard let d = drag, d.index >= 0 else { return }
+        guard let d = drag else { return }
         let dx = g.location.x - g.startLocation.x
-        if abs(dx) < 2 && !d.moved { return }
-        drag = (d.index, d.start, true)
         model.movePhrase(d.index, to: d.start + Double(dx / max(1, width)) * lp.loopDuration)
-    }
-
-    private func ended(_ g: DragGesture.Value, width: CGFloat) {
-        defer { drag = nil }
-        if let d = drag, d.index >= 0 { return }
-        let row = Int((g.location.y - 23) / 48)
-        model.phraseLaneTap(time: time(g.location.x, width), row: row)
     }
 
     private func draw(_ ctx: GraphicsContext, _ size: CGSize, _ s: DrumSession) {
@@ -360,25 +357,50 @@ struct PhraseLaneView: View {
                          at: CGPoint(x: x + 3, y: 8), anchor: .leading)
             }
         }
+        if s.phrase.hits.isEmpty {
+            ctx.draw(Text("Punch in to record a phrase over the beat").font(.caption).foregroundColor(Theme.dim),
+                     at: CGPoint(x: w / 2, y: (size.height + 16) / 2))
+            return
+        }
         let dur = lp.loopDuration
         for (i, hit) in s.phrase.hits.enumerated() {
-            let y = 23 + CGFloat(i) * 48
-            let t = s.phrasePosition(hit.time)
-            let x = CGFloat(t / dur) * w
+            guard let ph = s.phrase.phrases[hit.id] else { continue }
+            let par = s.phrase.params[hit.id] ?? PhraseParams()
+            let y = Self.top + CGFloat(i) * Self.rowH
+            let x = CGFloat(s.phrasePosition(hit.time) / dur) * w
             let len = min(w, max(22, CGFloat(s.phraseRegionLen(hit.id) / dur) * w))
-            let color = model.selectedClip == i ? Color(hex: 0xFFD3A1) : Color(hex: 0x90A6EC)
-            let name = s.phrase.phrases[hit.id]?.name ?? "Phrase"
-            func block(_ left: CGFloat, _ width: CGFloat) {
+            let selected = model.selectedClip == i
+            let fill = selected ? Color(hex: 0xFFD3A1) : Color(hex: 0x90A6EC)
+            // Waveform of the trimmed region, drawn across the clip.
+            let src = ph.buffer
+            let a = Int(Double(src.frameCount) * max(0, min(0.95, par.startOff)))
+            let bEnd = Int(Double(src.frameCount) * max(par.startOff + 0.02, min(1, par.dec)))
+            let region = src.slice(start: a, count: max(1, bEnd - a))
+            let cols = max(1, Int(len))
+            let pk = region.peaks(columns: cols)
+            func block(_ left: CGFloat, _ width: CGFloat, from col0: Int) {
+                guard width > 0 else { return }
                 let r = CGRect(x: left, y: y, width: width, height: 42)
-                ctx.fill(Path(roundedRect: r, cornerRadius: 4), with: .color(color))
-                ctx.fill(Path(CGRect(x: left + 2, y: y + 3, width: 2, height: 36)), with: .color(Color(hex: 0x161119)))
-                if width > 34 {
-                    var c = ctx; c.clip(to: Path(r))
-                    c.draw(Text(name).font(.system(size: 12, weight: .bold)).foregroundColor(Color(hex: 0x161119)), at: CGPoint(x: left + 9, y: y + 21), anchor: .leading)
+                ctx.fill(Path(roundedRect: r, cornerRadius: 5), with: .color(fill.opacity(0.35)))
+                var c = ctx
+                c.clip(to: Path(r))
+                var wave = Path()
+                let mid = y + 21
+                for k in 0..<Int(width) where col0 + k < cols {
+                    let px = left + CGFloat(k) + 0.5
+                    wave.move(to: CGPoint(x: px, y: mid - CGFloat(pk.maxs[col0 + k]) * 19))
+                    wave.addLine(to: CGPoint(x: px, y: mid - CGFloat(pk.mins[col0 + k]) * 19 + 0.5))
                 }
+                c.stroke(wave, with: .color(fill), lineWidth: 1)
+                c.stroke(Path(roundedRect: r, cornerRadius: 5), with: .color(fill), lineWidth: selected ? 2 : 1)
             }
-            block(x, min(len, w - x))
-            if x + len > w { block(0, x + len - w) }
+            let first = min(len, w - x)
+            block(x, first, from: 0)
+            if x + len > w { block(0, x + len - w, from: Int(first)) }
+            // Start handle + name: the part you grab and move.
+            ctx.fill(Path(roundedRect: CGRect(x: x, y: y, width: 5, height: 42), cornerRadius: 2), with: .color(fill))
+            ctx.draw(Text(ph.name).font(.system(size: 11, weight: .bold)).foregroundColor(Theme.text),
+                     at: CGPoint(x: min(x + 9, w - 60), y: y + 8), anchor: .leading)
         }
     }
 }
