@@ -120,13 +120,18 @@ final class AudioHost {
         return false
     }
 
+    /// Stops delivering mic audio to `key`. The tap itself stays installed: removing and re-adding it
+    /// means stopping the engine, which is an audible hiccup in whatever is playing.
     func removeInputConsumer(_ key: String) {
-        consumerLock.lock(); inputConsumers[key] = nil; let empty = inputConsumers.isEmpty; consumerLock.unlock()
-        if empty && tapInstalled {
-            avEngine.inputNode.removeTap(onBus: 0)
-            tapInstalled = false
-        }
+        consumerLock.lock(); inputConsumers[key] = nil; consumerLock.unlock()
     }
+
+    /// Connects the microphone ahead of time (the one moment the engine has to restart), so later
+    /// punch-ins never interrupt playback. Returns false if no usable input.
+    @discardableResult
+    func prepareInput() -> Bool { installTapIfNeeded() }
+
+    var inputReady: Bool { tapInstalled }
 
     /// Attaches the microphone tap. Uses the bus's own format (format: nil) so it always matches the
     /// live hardware, and never installs a second tap — both are fatal exceptions in AVAudioEngine.
@@ -137,7 +142,6 @@ final class AudioHost {
         if let n = sourceNode { avEngine.detach(n); sourceNode = nil }
         Self.configureSession()
         avEngine = AVAudioEngine()
-        echoCancel = false
         let rate = AVAudioSession.sharedInstance().sampleRate
         if rate > 0 && abs(rate - engine.sampleRate) > 1 {
             engine = PlaybackEngine(sampleRate: rate)
@@ -187,46 +191,6 @@ final class AudioHost {
             return false
         }
         return true
-    }
-
-    // MARK: Echo cancellation (punch-in over the speaker)
-
-    private var echoCancel = false
-
-    /// True when playback comes out of the phone itself, so the mic will hear the beat.
-    var outputIsBuiltIn: Bool {
-        AVAudioSession.sharedInstance().currentRoute.outputs.contains {
-            $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver
-        }
-    }
-
-    /// Seconds between rendering a sample and hearing it, plus hearing a sound and it reaching our tap.
-    var roundTripLatency: Double {
-        let s = AVAudioSession.sharedInstance()
-        return s.inputLatency + s.outputLatency + s.ioBufferDuration
-    }
-
-    /// Voice-processing I/O removes the app's own playback from the microphone signal, so a phrase
-    /// punched in over the speaker captures the performer, not the loop bleeding back in.
-    func setEchoCancellation(_ on: Bool) {
-        guard on != echoCancel else { return }
-        let hadTap = tapInstalled
-        avEngine.stop()
-        if tapInstalled { avEngine.inputNode.removeTap(onBus: 0); tapInstalled = false }
-        do {
-            try avEngine.inputNode.setVoiceProcessingEnabled(on)
-            echoCancel = on
-            if on {
-                avEngine.inputNode.isVoiceProcessingAGCEnabled = false
-                if #available(iOS 17.0, *) {
-                    avEngine.inputNode.voiceProcessingOtherAudioDuckingConfiguration =
-                        AVAudioVoiceProcessingOtherAudioDuckingConfiguration(enableAdvancedDucking: false, duckingLevel: .min)
-                }
-            }
-        } catch {
-            NSLog("DrumRhing: voice processing \(on ? "on" : "off") failed: \(error)")
-        }
-        if hadTap { installTapIfNeeded() } else { start() }
     }
 
     // MARK: Devices

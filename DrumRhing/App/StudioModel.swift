@@ -74,8 +74,6 @@ final class StudioModel: ObservableObject {
     @Published var loopName = ""
     @Published var selectedInputUID: String?
     @Published var importingAudio = false
-    /// Use echo cancellation while punching in over the phone speaker.
-    @Published var cancelBleed = true
     @Published var importingProject = false
 
     private(set) var session = DrumSession()
@@ -248,14 +246,7 @@ final class StudioModel: ObservableObject {
 
     func toggleRecord(_ mode: RecMode) {
         if let m = recMode { if m == mode { stopRecording() }; return }
-        if mode == .beat { guardTakeChange { self.startRecording(.beat) } } else {
-            // Punch-in is a performance: get the groove going first so there's something to play over.
-            if hasLoop && !isPlaying {
-                if source == .loop { source = .pattern }
-                startDesk()
-            }
-            startRecording(.phrase)
-        }
+        if mode == .beat { guardTakeChange { self.startRecording(.beat) } } else { startRecording(.phrase) }
     }
 
     private func startRecording(_ mode: RecMode) {
@@ -277,6 +268,17 @@ final class StudioModel: ObservableObject {
             stopEverything()
             session.incomingTitle = "Microphone take"
         } else {
+            // Connect the mic BEFORE the groove starts (connecting restarts the audio engine); once
+            // connected it stays connected, so punching in and out never touches playback.
+            if !host.inputReady && !host.prepareInput() {
+                phraseError = "Couldn't open the microphone. " + (host.lastInputProblem ?? "") + " Try again."
+                return
+            }
+            // Punch-in is a performance: get the groove going so there's something to play over.
+            if !isPlaying {
+                if source == .loop { source = .pattern }
+                startDesk()
+            }
             let st = engineStatus
             phraseStartPos = (st.patternAnchor != nil || st.loopAnchor != nil || st.phraseAnchor != nil) ? (st.position ?? 0) : (pausePoint ?? 0)
         }
@@ -284,7 +286,6 @@ final class StudioModel: ObservableObject {
         let rec = recorder
         var consumer: (AVAudioPCMBuffer) -> Void = { rec.append($0) }
         if mode == .phrase {
-            if cancelBleed && host.outputIsBuiltIn { host.setEchoCancellation(true) }
             // Place the phrase where it was actually performed: the loop position heard when the first
             // captured sample was sung/played, allowing for buffer length and round-trip latency.
             let eng = host.engine
@@ -299,7 +300,6 @@ final class StudioModel: ObservableObject {
             }
         }
         guard host.addInputConsumer("record", consumer) else {
-            if mode == .phrase { host.setEchoCancellation(false) }
             let msg = "Couldn't open the microphone. " + (host.lastInputProblem ?? "") + " Try again, or choose Import audio."
             if mode == .phrase { phraseError = msg } else { recordError = msg }
             return
@@ -312,7 +312,6 @@ final class StudioModel: ObservableObject {
     func stopRecording() {
         guard let mode = recMode else { return }
         host.removeInputConsumer("record")
-        if mode == .phrase { host.setEchoCancellation(false) }
         recMode = nil
         micLevel = 0
         guard let buf = recorder.finish() else {
