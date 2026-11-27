@@ -148,6 +148,40 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(s.engineProgram().loop, s.loop?.buffer)
     }
 
+    /// Regression: the second "Add a fill" crashed (exclusivity violation while clearing old fills).
+    func testRepeatedFillsDoNotCrash() throws {
+        let s = try makeSession()
+        for page in [0, 1, 0, 3] {
+            s.page = page
+            XCTAssertNotNil(s.writeFill(narrow: true))
+            XCTAssertNotNil(s.writeFill(narrow: false))
+        }
+        XCTAssertTrue(s.hasFill)
+        s.returnFill()
+        XCTAssertFalse(s.hasFill)
+    }
+
+    /// Regression: swing only nudged odd 16ths, so beats on 8ths didn't swing at all.
+    func testSwingMovesEighthNoteBeats() {
+        let s = DrumSession()
+        s.loadStarter(bpm: 100)
+        XCTAssertTrue(s.removeVoice(3))           // drop the rim (the only part on odd 16ths)
+        XCTAssertEqual(s.swingPairSteps, 2)
+        let dur = s.loop!.loopDuration, gs = dur / 16
+        func times() -> [Double] { s.engineProgram().pattern.map { $0.t }.sorted() }
+        let straight = times()
+        s.pat.swing = 1
+        let swung = times()
+        XCTAssertNotEqual(straight, swung)
+        // The off-beat 8th (step 2) moves late by a third of an 8th; the downbeat stays put.
+        XCTAssertTrue(swung.contains { abs($0 - (2 * gs + 2 * gs * 0.33)) < 1e-9 })
+        XCTAssertTrue(swung.contains { abs($0) < 1e-9 })
+        // A beat that uses odd 16ths keeps classic 16th swing.
+        let t = DrumSession()
+        t.loadStarter(bpm: 100)
+        XCTAssertEqual(t.swingPairSteps, 1)
+    }
+
     func testRansomNoteRebuildsHits() throws {
         let s = try makeSession()
         XCTAssertGreaterThanOrEqual(s.ransomDonorRegions(), 2)

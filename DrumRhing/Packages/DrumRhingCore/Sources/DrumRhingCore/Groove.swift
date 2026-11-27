@@ -77,6 +77,20 @@ public enum Groove {
         return t + (n - t) * strength
     }
 
+    /// Like `quantT`, but swings every `pairSteps`-th grid step (2 = swing the off-beat 8ths of a 16th grid).
+    /// With `pairSteps` 1 this is exactly `quantT`.
+    @inline(__always)
+    public static func quantSwing(_ t: Double, strength: Double, grid: Int, loopDur: Double, swing: Double, pairSteps: Int) -> Double {
+        if pairSteps <= 1 { return quantT(t, strength: strength, grid: grid, loopDur: loopDur, swing: swing) }
+        let gs = loopDur / Double(grid)
+        let stepIdx = jsRound(t / gs)
+        var n = stepIdx * gs
+        let period = 2 * pairSteps
+        let k = ((Int(stepIdx) % period) + period) % period
+        if swing > 0 && k == pairSteps { n += gs * Double(pairSteps) * swing * 0.33 }
+        return t + (n - t) * strength
+    }
+
     public static func quantizePhraseTime(_ t: Double, steps: Int, dur: Double) -> Double {
         if steps == 0 { return t }
         let gs = dur / Double(steps)

@@ -469,7 +469,15 @@ public final class DrumSession {
         let selection = patterns[fillVariant % patterns.count]
         fillVariant += 1
         pushUndo()
-        pat.classified.removeAll { $0.fill && stepOf($0) >= start && stepOf($0) < end }
+        // Work out what to drop first: calling stepOf (which reads `pat`) inside a closure that is
+        // mutating `pat.classified` is an exclusivity violation and traps at runtime.
+        let stale = Set(pat.classified.indices.filter { i in
+            let h = pat.classified[i]
+            guard h.fill else { return false }
+            let st = stepOf(h)
+            return st >= start && st < end
+        })
+        pat.classified = pat.classified.enumerated().filter { !stale.contains($0.offset) }.map { $0.element }
         for (i, v) in selection.enumerated() {
             let step = start + min(count - 1, v * count / 4)
             let id = voices[(i + fillVariant) % voices.count]
@@ -496,6 +504,23 @@ public final class DrumSession {
         guard let lp = loop else { return 0 }
         ransom.prepare(loop: lp.buffer, onsets: lp.onsets, loopKey: lp.version)
         return ransom.donorRegionCount
+    }
+
+    // MARK: Swing
+
+    /// Grid steps per swing pair. Swing moves the off-beat of each pair; on a 16th grid where nothing sits on
+    /// the in-between 16ths, swinging 16ths would move nothing, so swing the 8ths instead.
+    public var swingPairSteps: Int {
+        guard settings.subdivision == 4, let lp = loop, pat.grid > 0 else { return 1 }
+        let gs = lp.loopDuration / Double(pat.grid)
+        let usesOddSixteenths = pat.classified.contains { !$0.muted && Int(jsRound($0.time / gs)) % 2 != 0 }
+        return usesOddSixteenths ? 1 : 2
+    }
+
+    /// Where a hit plays inside the loop after quantize + swing (not wrapped).
+    public func playTime(_ o: Hit, pairSteps: Int) -> Double {
+        guard let lp = loop else { return o.time }
+        return Groove.quantSwing(o.time, strength: pat.quantize, grid: pat.grid, loopDur: lp.loopDuration, swing: pat.swing, pairSteps: pairSteps)
     }
 
     // MARK: Samples for playback
@@ -547,10 +572,11 @@ public final class DrumSession {
         p.loop = lp.buffer
         p.loopDuration = lp.loopDuration
         let dur = lp.loopDuration
+        let pairs = swingPairSteps
         for o in pat.classified where !o.muted {
             guard let s = sampleFor(o) else { continue }
             let par = pat.params[o.voice] ?? VoiceParams()
-            let t = safeModulo(Groove.quantT(o.time, strength: pat.quantize, grid: pat.grid, loopDur: dur, swing: pat.swing), dur)
+            let t = safeModulo(playTime(o, pairSteps: pairs), dur)
             p.pattern.append(.init(t: t, voice: o.voice, sample: par.reverse ? s.reversed() : s, params: par, prob: o.prob))
         }
         p.pattern.sort { $0.t < $1.t }

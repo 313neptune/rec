@@ -20,13 +20,14 @@ public enum Renderer {
     }
 
     private static func hitVoices(_ s: DrumSession, bus: Bus, sr: Double) -> [SampleVoice] {
-        guard let lp = s.loop else { return [] }
+        guard s.loop != nil else { return [] }
+        let pairs = s.swingPairSteps
         var out: [SampleVoice] = []
         for o in s.pat.classified where !o.muted {
             guard let smp = s.sampleFor(o) else { continue }
             guard Groove.hitFires(prob: o.prob, random: s.random) else { continue }
             let par = s.pat.params[o.voice] ?? VoiceParams()
-            let t = Groove.quantT(o.time, strength: s.pat.quantize, grid: s.pat.grid, loopDur: lp.loopDuration, swing: s.pat.swing)
+            let t = s.playTime(o, pairSteps: pairs)
             let at = max(0, t + Humanizer.offset(amount: s.pat.humanize, phases: s.humanizer.phases(for: o.voice), absT: t))
             out.append(.hit(sample: par.reverse ? smp.reversed() : smp, params: par, at: Int64(at * sr), engineRate: sr, bus: bus))
         }
@@ -97,6 +98,7 @@ public enum Renderer {
         let organic = s.pat.classified.filter { !$0.muted }
         let gs16 = (loopDur / Double(max(4, s.pat.grid))) * r
         let rnd = s.random
+        let pairs = s.swingPairSteps
         func trigger(_ o: Hit, at: Double, _ par: VoiceParams) {
             guard at >= 0 && at < total, let smp = s.sampleFor(o) else { return }
             core.voices.append(.hit(sample: par.reverse ? smp.reversed() : smp, params: par, at: Int64(max(0, at) * sr), engineRate: sr))
@@ -114,7 +116,7 @@ public enum Renderer {
                     let wave = 1 + 0.14 * c * sin(6.283 * (Double(cyc) / 16) + o.time * 2.7)
                     par.lvl *= max(0.25, wave)
                 }
-                let t = Groove.quantT(o.time, strength: s.pat.quantize, grid: s.pat.grid, loopDur: loopDur, swing: s.pat.swing) * r
+                let t = s.playTime(o, pairSteps: pairs) * r
                 let at = base + t + Humanizer.offset(amount: hum, phases: s.humanizer.phases(for: o.voice), absT: base + t)
                 trigger(o, at: at, par)
             }
@@ -125,7 +127,7 @@ public enum Renderer {
                     var par = s.pat.params[o.voice] ?? VoiceParams()
                     par.lvl *= 0.35
                     let dir: Double = rnd.next() < 0.5 ? -1 : 1
-                    let t = Groove.quantT(o.time, strength: s.pat.quantize, grid: s.pat.grid, loopDur: loopDur, swing: s.pat.swing) * r + dir * gs16
+                    let t = s.playTime(o, pairSteps: pairs) * r + dir * gs16
                     let at = base + t + Humanizer.offset(amount: hum, phases: s.humanizer.phases(for: o.voice), absT: base + t)
                     trigger(o, at: at, par)
                 }
