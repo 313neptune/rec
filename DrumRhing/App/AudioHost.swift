@@ -193,6 +193,12 @@ final class AudioHost {
         return true
     }
 
+    /// Seconds between rendering a sample and hearing it, plus hearing a sound and it reaching our tap.
+    var roundTripLatency: Double {
+        let s = AVAudioSession.sharedInstance()
+        return s.inputLatency + s.outputLatency + s.ioBufferDuration
+    }
+
     // MARK: Devices
 
     var availableInputs: [AVAudioSessionPortDescription] { AVAudioSession.sharedInstance().availableInputs ?? [] }
