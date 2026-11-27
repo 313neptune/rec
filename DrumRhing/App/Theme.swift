@@ -32,12 +32,20 @@ struct Card<Content: View>: View {
     var subtitle: String? = nil
     var collapsible = false
     @State var expanded = true
+    /// When given, open/closed lives here (e.g. in the model) instead of view-local state, so it can
+    /// never be reset by a re-render.
+    var isOpen: Binding<Bool>? = nil
     @ViewBuilder var content: () -> Content
+
+    private var open: Bool { isOpen?.wrappedValue ?? expanded }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Button {
-                if collapsible { withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() } }
+                guard collapsible else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    if let b = isOpen { b.wrappedValue.toggle() } else { expanded.toggle() }
+                }
             } label: {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title).font(.headline).foregroundStyle(Theme.text)
@@ -45,14 +53,14 @@ struct Card<Content: View>: View {
                     Spacer()
                     if collapsible {
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                            .rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(Theme.dim)
+                            .rotationEffect(.degrees(open ? 90 : 0)).foregroundStyle(Theme.dim)
                     }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!collapsible)
-            if expanded { content() }
+            if open { content() }
         }
         .padding(14)
         .background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))

@@ -74,6 +74,8 @@ final class StudioModel: ObservableObject {
     @Published var loopName = ""
     @Published var selectedInputUID: String?
     @Published var importingAudio = false
+    /// Phrase punch section open/closed (kept here so a redraw can't snap it shut).
+    @Published var phraseOpen = true
     /// After a punch-in, subtract the beat that leaked from the speaker into the mic.
     @Published var cleanBleed = true
     @Published var importingProject = false

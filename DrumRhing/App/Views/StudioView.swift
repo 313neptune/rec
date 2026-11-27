@@ -232,7 +232,7 @@ struct PhraseSection: View {
 
     var body: some View {
         let s = model.session
-        Card(title: "Phrase punch", subtitle: "\(s.phrase.phraseOrder.count) sample\(s.phrase.phraseOrder.count == 1 ? "" : "s") · \(s.phrase.hits.count) placed", collapsible: true, expanded: false) {
+        Card(title: "Phrase punch", subtitle: "\(s.phrase.phraseOrder.count) sample\(s.phrase.phraseOrder.count == 1 ? "" : "s") · \(s.phrase.hits.count) placed", collapsible: true, isOpen: $model.phraseOpen) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Punch in and out as the beat rolls. Drag a clip to move it, or select it and nudge with − / +.")
                     .font(.caption).foregroundStyle(Theme.dim)
